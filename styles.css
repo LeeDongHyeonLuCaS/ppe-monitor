@@ -254,7 +254,7 @@ h2 {
   background-size:32px 32px;
 }
 
-.viewport video {
+.viewport video, .viewport img {
   width:100%;
   height:100%;
   object-fit:contain;
@@ -732,3 +732,49 @@ footer b {
   }
 }
 
+
+/* ---- 백엔드 연결 상태 / 착용 상태 표시 ---- */
+.dot.ok { background:#2fbf8f; }
+.dot.wait { background:#e7b54a; }
+.dot.bad { background:#e0603a; }
+
+.badge.danger { color:#c2471f; background:#fdece4; }
+.badge.ok { color:#137d67; background:#e3f7ef; }
+
+.total strong.ok { color:#158675; }
+.total strong.bad { color:#d0562b; }
+
+.class-state { display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
+.state-pill {
+  font-size:11px;
+  font-weight:600;
+  padding:3px 9px;
+  border-radius:20px;
+  background:#eef2f6;
+  color:#7d8a9c;
+  white-space:nowrap;
+}
+.state-pill.ok { background:#e3f7ef; color:#137d67; }
+.state-pill.bad { background:#fdece4; color:#c2471f; }
+.class-score { font-size:9px; color:#98a4b4; white-space:nowrap; font-variant-numeric:tabular-nums; }
+
+.stats { padding:14px 20px; border-top:1px solid #edf0f5; }
+.stats-head { display:flex; justify-content:space-between; align-items:baseline; font-size:11px; color:#738297; margin-bottom:10px; }
+.stats-head small { font-size:9px; color:#98a4b4; }
+.stats-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+.stat { background:#f6f8fb; border-radius:7px; padding:8px 4px; text-align:center; }
+.stat strong { display:block; font-size:16px; color:#42516a; font-variant-numeric:tabular-nums; }
+.stat span { font-size:9px; color:#8b98a8; }
+
+.log-row.bad span { color:#c2471f; }
+.log-row.ok span { color:#137d67; }
+.log-row.system span { color:#8b98a8; }
+.badge { white-space:nowrap; flex-shrink:0; }
+.results .card-head { gap:10px; }
+.text-button { white-space:nowrap; }
+.class-name { min-width:0; }
+
+/* 착용 상태와 점수가 함께 들어가므로 좁은 화면에서는 1열로 표시 */
+@media(max-width:599px) {
+  .class-list { display:block; }
+}

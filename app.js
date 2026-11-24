@@ -1,84 +1,317 @@
 'use strict';
 const $ = id => document.getElementById(id);
-// Display keys only; map the backend model's class IDs explicitly when connecting.
-const classes = [
-  {key:'helmet',name:'안전모(헬멧)',icon:'◒'},
-  {key:'goggles',name:'고글',icon:'🥽'},
-  {key:'vest',name:'안전조끼',icon:'◇'},
-  {key:'gloves',name:'장갑',icon:'🧤'},
-  {key:'boots',name:'안전화(부츠)',icon:'🥾'},
-  {key:'person',name:'사람',icon:'♙'}
+
+// ---------------- 설정 ----------------
+// 백엔드 주소: 기본은 이 페이지를 연 호스트의 8000 포트.
+//   다른 PC의 백엔드를 볼 때는 주소 뒤에 ?api=http://192.168.0.10:8000 을 붙인다.
+//   카메라를 바꿀 때는 ?camera=cam02
+const params = new URLSearchParams(location.search);
+const API_BASE = (params.get('api') || `http://${location.hostname || 'localhost'}:8000`).replace(/\/+$/, '');
+const CAMERA_ID = params.get('camera') || 'cam01';
+// 탐지 영상 주소: 탐지 스크립트(demo_arduino_db.py --stream-port 8090)가 내보내는 MJPEG.
+//   탐지 PC가 다른 기기면 ?stream=http://192.168.0.20:8090
+const STREAM_BASE = (params.get('stream') || `http://${location.hostname || 'localhost'}:8090`).replace(/\/+$/, '');
+const STREAM_CHECK_MS = 3000;  // 탐지 영상 서버 확인 주기
+const POLL_MS = 1000;          // 현재 상태 조회 주기
+const STATS_MS = 10000;        // 통계 조회 주기
+const STATS_MINUTES = 60;
+const REQUEST_TIMEOUT_MS = 3000;
+
+// 백엔드 신호 자리 순서와 같다: helmet, vest, gloves, goggles  ('1' = 위반)
+const ITEMS = [
+  {key:'helmet', name:'안전모(헬멧)', short:'헬멧', icon:'◒'},
+  {key:'vest',   name:'안전조끼',     short:'조끼', icon:'◇'},
+  {key:'gloves', name:'장갑',         short:'장갑', icon:'🧤'},
+  {key:'goggles',name:'고글',         short:'고글', icon:'🥽'}
 ];
-let stream = null, connecting = false, generation = 0, timer = null, demoStep = 0, logCount = 0;
-const samples = [[2,2,2,4,4,3],[2,1,1,2,2,2],[1,0,1,1,0,2],[0,0,0,0,0,0]];
-function renderCounts(counts=null){
-  $('classList').replaceChildren(...classes.map((item,index)=>{
-    const row=document.createElement('div');row.className='class-row';
-    row.innerHTML=`<span class="class-symbol">${item.icon}</span><span class="class-name">${item.name}<small>${item.key}</small></span><span class="class-count">${counts ? counts[index] : '—'}<small>개</small></span>`;
-    return row;
-  }));
-  $('totalCount').textContent=counts ? counts.reduce((a,b)=>a+b,0) : '—';
-}
-function log(message){
-  if(!logCount)$('logs').replaceChildren();
-  const row=document.createElement('div');row.className='log-row';
-  const time=document.createElement('time');time.textContent=new Date().toLocaleTimeString('ko-KR',{hour12:false});
-  const text=document.createElement('span');text.textContent=message;row.append(time,text);$('logs').prepend(row);
-  while($('logs').children.length>50)$('logs').lastElementChild.remove();
-  logCount++;$('logCount').textContent=logCount;
-}
-function stopDemo(){if(timer!==null)clearInterval(timer);timer=null;$('detectButton').textContent='테스트 시작';}
-function stopCamera(){
-  generation++;connecting=false;
-  if(stream)stream.getTracks().forEach(track=>track.stop());
-  stream=null;$('video').srcObject=null;$('video').hidden=true;$('emptyState').hidden=false;
-  $('cameraButton').textContent='카메라 켜기';$('cameraButton').disabled=false;
-  $('resolution').textContent='— × —';$('cameraBadge').textContent='OFFLINE';$('cameraBadge').className='badge';
-  $('cameraSubtitle').textContent='노트북 웹캠 · 연결 대기';
-}
-function setMode(){
-  stopDemo();stopCamera();renderCounts();const demo=$('mode').value==='demo';
-  $('cameraButton').hidden=demo;$('detectButton').disabled=!demo;$('detectButton').textContent=demo?'테스트 시작':'탐지 시작';
-  $('demoWatermark').hidden=!demo;
-  $('emptyTitle').textContent=demo?'테스트 데이터 미리보기':'카메라를 연결해 주세요';
-  $('emptyText').textContent=demo?'테스트 시작을 누르면 예시 탐지 결과가 반복됩니다. 실제 영상 분석은 수행하지 않습니다.':'아래 카메라 켜기 버튼을 누르고 브라우저의 카메라 접근을 허용하세요.';
-  $('modeNotice').textContent=demo?'테스트 모드입니다. 표시되는 수치는 미리 준비한 예시이며, 웹캠이나 모델로 분석한 결과가 아닙니다.':'실제 카메라 모드입니다. 웹캠 화면을 확인할 수 있으며, 모델 탐지는 백엔드 연결 후 사용할 수 있습니다.';
-  $('activity').textContent=demo?'테스트 시작 대기':'카메라 연결 대기';
-  $('resultSubtitle').textContent=demo?'테스트 데이터 · 실제 탐지 아님':`현재 프레임 기준 · ${classes.length}개 클래스`;
-  $('resultStatus').textContent=demo?'예시 결과를 기다리고 있습니다':'탐지 결과를 기다리고 있습니다';
-}
-$('cameraButton').addEventListener('click',async()=>{
-  if(stream){stopCamera();$('activity').textContent='카메라가 꺼졌습니다';log('카메라 연결을 종료했습니다.');return;}
-  if(connecting)return;
-  const request=++generation;connecting=true;$('cameraButton').disabled=true;$('activity').textContent='카메라 접근 권한을 확인하고 있습니다';
-  let acquired=null;
+
+let logCount = 0;
+let running = false, session = 0, pollTimer = null, statsTimer = null;
+let shownId = null, lastLogged = null, historyLoaded = false, backendState = null;   // 화면에 표시한 id / 로그에 남긴 마지막 id
+let demoStep = 0, demoId = 0, demoStats = null;
+
+// ---------------- 공통 ----------------
+class HttpError extends Error { constructor(status){ super(`HTTP ${status}`); this.status = status; } }
+
+async function getJson(path){
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
   try{
-    if(!navigator.mediaDevices?.getUserMedia)throw new Error('UNSUPPORTED');
-    acquired=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720}},audio:false});
-    if(request!==generation){acquired.getTracks().forEach(t=>t.stop());return;}
-    stream=acquired;$('video').srcObject=stream;await $('video').play();
-    if(request!==generation)return;
-    $('video').hidden=false;$('emptyState').hidden=true;$('cameraButton').textContent='카메라 끄기';
-    $('cameraBadge').textContent='LIVE';$('cameraBadge').className='badge live';
-    $('cameraSubtitle').textContent='노트북 웹캠 · 연결됨';$('resolution').textContent=`${$('video').videoWidth} × ${$('video').videoHeight}`;
-    $('activity').textContent='웹캠 연결됨 · 실제 탐지는 백엔드 연결 필요';log('카메라가 연결됐습니다. 영상은 서버로 전송하지 않습니다.');
-    stream.getVideoTracks()[0].addEventListener('ended',()=>{if(stream===acquired){stopCamera();$('activity').textContent='카메라 연결이 해제됐습니다';log('카메라 연결이 해제됐습니다.');}});
-  }catch(error){
-    if(request!==generation)return;
-    stopCamera();
-    const messages={NotAllowedError:'카메라 권한이 차단됐습니다. 주소창의 사이트 권한에서 카메라를 허용한 뒤 다시 시도하세요.',NotFoundError:'연결된 카메라를 찾을 수 없습니다.',NotReadableError:'카메라를 열 수 없습니다. 다른 앱에서 사용 중인지 확인하세요.'};
-    const message=messages[error.name]||(error.message==='UNSUPPORTED'?'이 환경에서 카메라를 사용할 수 없습니다. localhost 주소를 일반 브라우저로 열어 주세요.':'카메라 연결에 실패했습니다. 장치 연결과 브라우저 권한을 확인하세요.');
-    $('activity').textContent=message;log(message);
-  }finally{if(request===generation){connecting=false;$('cameraButton').disabled=false;}}
+    const url = /^https?:\/\//.test(path) ? path : API_BASE + path;   // 절대 주소(영상 서버 등)는 그대로
+    const res = await fetch(url, {signal: ctrl.signal, cache: 'no-store'});
+    if(!res.ok) throw new HttpError(res.status);
+    return await res.json();
+  }finally{ clearTimeout(t); }
+}
+const q = obj => '?' + new URLSearchParams(obj).toString();
+
+// "2026-11-09T14:31:05.218000" → "14:31:05"  (서버가 KST로 저장하므로 문자열 그대로 사용)
+const nowTime = () => new Date().toTimeString().slice(0, 8);   // "14:31:05"
+const today = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+// 오늘 기록은 "14:31:05", 지난 기록은 "11-10 14:31:05"
+const timeOf = iso => {
+  if(typeof iso !== 'string' || iso.length < 19) return nowTime();
+  return iso.slice(0, 10) === today() ? iso.slice(11, 19) : `${iso.slice(5, 10)} ${iso.slice(11, 19)}`;
+};
+const fmtScore = v => Number.isFinite(Number(v)) ? Number(v).toFixed(2) : '—';
+
+function describe(row){
+  const missing = ITEMS.filter(it => row.violations?.[it.key]).map(it => it.short);
+  return missing.length ? `${missing.join('·')} 미착용` : '전 항목 착용';
+}
+
+// ---------------- 화면 그리기 ----------------
+function setBackend(state, text){
+  backendState = state;
+  const box = $('backendStatus');
+  box.querySelector('.dot').className = 'dot ' + ({ok:'ok', wait:'wait', bad:'bad'}[state] || '');
+  box.lastElementChild.textContent = text;
+}
+
+function renderStatus(row){
+  const list = ITEMS.map(it => {
+    const el = document.createElement('div');
+    const bad = row ? !!row.violations?.[it.key] : null;
+    el.className = 'class-row' + (bad ? ' warning' : '');
+    const sc = row?.scores?.[it.key];
+    const scoreText = sc ? `착용 ${fmtScore(sc.worn)} · 미착용 ${fmtScore(sc.missing)}` : '';
+    el.innerHTML = `<span class="class-symbol">${it.icon}</span><span class="class-name">${it.name}<small>${it.key}</small></span>`
+      + `<span class="class-state"><span class="state-pill ${bad === null ? '' : bad ? 'bad' : 'ok'}">${bad === null ? '—' : bad ? '미착용' : '착용'}</span>`
+      + `<span class="class-score">${scoreText}</span></span>`;
+    return el;
+  });
+  $('classList').replaceChildren(...list);
+
+  const count = $('violationCount'), badge = $('overallBadge');
+  if(!row){
+    count.textContent = '—'; count.className = '';
+    badge.textContent = '대기'; badge.className = 'badge';
+    $('resultSubtitle').textContent = '마지막 판정 변경 —';
+    return;
+  }
+  count.textContent = row.violation_count;
+  count.className = row.is_compliant ? 'ok' : 'bad';
+  badge.textContent = row.is_compliant ? '정상' : '위반';
+  badge.className = 'badge ' + (row.is_compliant ? 'ok' : 'danger');
+  $('resultSubtitle').textContent = `마지막 판정 변경 ${timeOf(row.created_at)} · 신호 ${row.arduino_signal}`;
+}
+
+function renderStats(stats){
+  $('statsGrid').replaceChildren(...ITEMS.map(it => {
+    const el = document.createElement('div'); el.className = 'stat';
+    const v = stats?.violations_by_item?.[it.key];
+    el.innerHTML = `<strong>${Number.isFinite(v) ? v : '—'}</strong><span>${it.short}</span>`;
+    return el;
+  }));
+  $('statsTotal').textContent = stats ? `상태 변화 ${stats.total_events}회 · 정상 ${stats.compliant_events}회` : '—';
+}
+
+// kind: 'bad' | 'ok' | 'system'
+function log(message, kind = 'system', time = nowTime(), title = ''){
+  if(!logCount) $('logs').replaceChildren();
+  const row = document.createElement('div'); row.className = 'log-row ' + kind;
+  const t = document.createElement('time'); t.textContent = time; if(title) t.title = title;
+  const s = document.createElement('span'); s.textContent = message;
+  row.append(t, s); $('logs').prepend(row);
+  while($('logs').children.length > 50) $('logs').lastElementChild.remove();
+  logCount++; $('logCount').textContent = logCount;
+}
+function logSignal(row, prefix = ''){
+  log(`${prefix}${describe(row)} (${row.arduino_signal})`, row.is_compliant ? 'ok' : 'bad', timeOf(row.created_at), row.created_at);
+}
+
+// ---------------- 실시간 모드 (백엔드 폴링) ----------------
+function markConnected(){
+  if(backendState === 'ok') return;
+  if(backendState === 'bad') log('백엔드 연결이 복구됐습니다.');
+  setBackend('ok', '백엔드 연결됨');
+}
+async function pollLatest(my){
+  try{
+    const row = await getJson('/api/status/latest' + q({camera_id: CAMERA_ID}));
+    if(my !== session) return;
+    markConnected();
+    if(row.id !== shownId){
+      if(!historyLoaded) await loadHistory(my);       // 페이지를 열 때 백엔드가 꺼져 있었던 경우
+      else{
+        // 기록이 비어 있었거나, DB 를 새로 만들어 id 가 1부터 다시 시작한 경우
+        if(lastLogged === null || row.id < lastLogged) lastLogged = 0;
+        if(row.id > lastLogged) await catchUp(my);      // 1초 사이에 여러 번 바뀌었어도 빠짐없이 기록
+      }
+      if(my !== session) return;
+      shownId = row.id;
+      renderStatus(row);
+    }
+    $('resultStatus').textContent = row.is_compliant ? '모든 보호구를 착용했습니다' : `${describe(row)} 상태입니다`;
+    $('activity').textContent = `모니터링 중 · ${nowTime()} 조회`;
+  }catch(err){
+    if(my !== session) return;
+    if(err instanceof HttpError && err.status === 404){
+      markConnected();
+      shownId = lastLogged = null;
+      historyLoaded = true;                            // 기록이 없으니 이후 신호는 모두 새 기록
+      renderStatus(null);
+      $('resultStatus').textContent = '아직 기록된 탐지 결과가 없습니다. 탐지 스크립트를 실행하세요.';
+      $('activity').textContent = `탐지 결과 대기 중 · ${CAMERA_ID}`;
+    }else{
+      if(backendState !== 'bad') log(`백엔드에 연결할 수 없습니다 (${API_BASE}). 서버가 켜져 있는지 확인하세요.`);
+      setBackend('bad', '백엔드 연결 끊김');
+      if(shownId !== null) $('resultStatus').textContent = '연결 끊김 · 마지막으로 받은 상태를 표시 중입니다';
+      $('activity').textContent = '백엔드 연결 재시도 중';
+    }
+  }finally{
+    if(my === session && running) pollTimer = setTimeout(() => pollLatest(my), POLL_MS);
+  }
+}
+
+async function catchUp(my){
+  try{
+    const rows = await getJson('/api/signals' + q({camera_id: CAMERA_ID, limit: 50}));
+    if(my !== session) return;
+    const fresh = rows.filter(r => r.id > lastLogged).sort((a, b) => a.id - b.id);
+    fresh.forEach(r => logSignal(r));
+    if(fresh.length) lastLogged = fresh[fresh.length - 1].id;
+  }catch{ /* 다음 폴링에서 다시 시도 */ }
+}
+
+async function loadHistory(my){
+  try{
+    const rows = await getJson('/api/signals' + q({camera_id: CAMERA_ID, limit: 20}));
+    if(my !== session) return;
+    rows.sort((a, b) => a.id - b.id).forEach(r => logSignal(r, '[이전] '));
+    if(rows.length) lastLogged = rows[rows.length - 1].id;
+    historyLoaded = true;
+  }catch{ /* 연결 실패는 pollLatest 가 표시 */ }
+}
+
+async function pollStats(my){
+  try{
+    const stats = await getJson('/api/stats' + q({minutes: STATS_MINUTES, camera_id: CAMERA_ID}));
+    if(my === session) renderStats(stats);
+  }catch{ /* 연결 상태 표시는 pollLatest 담당 */ }
+  finally{
+    if(my === session && running) statsTimer = setTimeout(() => pollStats(my), STATS_MS);
+  }
+}
+
+// ---------------- 테스트 모드 (백엔드 없이 화면 확인용) ----------------
+const demoSignals = ['0000', '1000', '1010', '0010', '0000', '0101'];
+function demoTick(){
+  const sig = demoSignals[demoStep++ % demoSignals.length];
+  const bits = [...sig].map(Number);
+  const now = new Date(); const pad = n => String(n).padStart(2, '0');
+  const row = {
+    id: ++demoId,
+    created_at: `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+    camera_id: CAMERA_ID, arduino_signal: sig,
+    violations: Object.fromEntries(ITEMS.map((it, i) => [it.key, !!bits[i]])),
+    violation_count: bits.reduce((a, b) => a + b, 0),
+    is_compliant: bits.every(b => !b),
+    scores: Object.fromEntries(ITEMS.map((it, i) => {
+      const hi = 0.6 + Math.random() * 0.3, lo = Math.random() * 0.2;
+      return [it.key, bits[i] ? {worn: lo, missing: hi} : {worn: hi, missing: lo}];
+    }))
+  };
+  renderStatus(row); logSignal(row, '[테스트] ');
+  $('resultStatus').textContent = '예시 데이터 · 실제 탐지 아님';
+  demoStats.total_events++; if(row.is_compliant) demoStats.compliant_events++;
+  ITEMS.forEach((it, i) => demoStats.violations_by_item[it.key] += bits[i]);
+  renderStats(demoStats);
+}
+
+// ---------------- 시작 / 중지 ----------------
+function stopMonitoring(){
+  running = false; session++;
+  clearTimeout(pollTimer); clearTimeout(statsTimer); clearInterval(pollTimer);
+  pollTimer = statsTimer = null;
+  const demo = $('mode').value === 'demo';
+  $('detectButton').textContent = demo ? '테스트 시작' : '모니터링 시작';
+}
+
+function startMonitoring(){
+  stopMonitoring();
+  running = true; const my = ++session;
+  if($('mode').value === 'demo'){
+    demoStep = 0; demoStats = {total_events:0, compliant_events:0, violations_by_item:Object.fromEntries(ITEMS.map(it => [it.key, 0]))};
+    log('테스트를 시작했습니다. 모든 수치는 예시 데이터입니다.');
+    demoTick(); pollTimer = setInterval(demoTick, 2500);
+    $('detectButton').textContent = '테스트 중지';
+    $('activity').textContent = '예시 데이터 표시 중 · 모델 미실행';
+    return;
+  }
+  shownId = null; lastLogged = null; historyLoaded = false; setBackend('wait', '백엔드 연결 중');
+  $('detectButton').textContent = '모니터링 중지';
+  $('activity').textContent = '백엔드에 연결하는 중';
+  loadHistory(my).then(() => { if(my === session){ pollLatest(my); pollStats(my); } });
+}
+
+// ---------------- 탐지 영상 (탐지 스크립트가 내보내는 MJPEG) ----------------
+// 브라우저가 카메라를 직접 여는 게 아니라, 탐지 PC가 박스를 그린 화면을 그대로 받아서 보여 준다.
+let streamTimer = null, streamOn = false, streamSession = 0;
+
+function renderStream(on, size){
+  streamOn = on;
+  const img = $('stream');
+  if(on){
+    img.src = `${STREAM_BASE}/stream?t=${Date.now()}`;
+    img.hidden = false; $('emptyState').hidden = true;
+    $('cameraBadge').textContent = 'LIVE'; $('cameraBadge').className = 'badge live';
+    $('cameraSubtitle').textContent = '탐지 PC 영상 · 박스가 그려진 탐지 화면';
+  }else{
+    img.removeAttribute('src'); img.hidden = true; $('emptyState').hidden = false;
+    $('cameraBadge').textContent = 'OFFLINE'; $('cameraBadge').className = 'badge';
+    $('cameraSubtitle').textContent = '탐지 PC 영상 · 연결 대기';
+  }
+  $('resolution').textContent = on && size ? `${size[0]} × ${size[1]}` : '— × —';
+}
+
+async function checkStream(my){
+  if(my !== streamSession) return;
+  let ok = false, size = null;
+  try{
+    const health = await getJson(`${STREAM_BASE}/health`);
+    ok = health && health.status === 'ok'; size = health.size || null;
+  }catch(error){ ok = false; }
+  if(my !== streamSession) return;
+  if(ok && !streamOn){ renderStream(true, size); log(`탐지 영상에 연결했습니다 (${STREAM_BASE}).`); }
+  else if(!ok && streamOn){ renderStream(false); log('탐지 영상 연결이 끊겼습니다. 스크립트가 다시 켜지면 자동으로 이어집니다.'); }
+  else if(ok && size){ $('resolution').textContent = `${size[0]} × ${size[1]}`; }
+  streamTimer = setTimeout(() => checkStream(my), STREAM_CHECK_MS);
+}
+
+function startStream(){ stopStream(); checkStream(++streamSession); }
+function stopStream(){ streamSession++; clearTimeout(streamTimer); streamTimer = null; if(streamOn) renderStream(false); }
+
+// ---------------- 모드 ----------------
+function setMode(){
+  stopMonitoring(); stopStream(); renderStatus(null); renderStats(null);
+  const demo = $('mode').value === 'demo';
+  $('demoWatermark').hidden = !demo;
+  $('emptyTitle').textContent = demo ? '테스트 데이터 미리보기' : '탐지 영상';
+  $('emptyText').innerHTML = demo ? '테스트 시작을 누르면 예시 판정이 반복됩니다.<br>실제 영상 분석은 수행하지 않습니다.' : `탐지 스크립트가 켜지면 박스가 그려진 영상이 여기에 표시됩니다.<br>탐지 PC에서 <code>--stream-port 8090</code> 옵션으로 실행하세요. (${STREAM_BASE})`;
+  $('modeNotice').textContent = demo
+    ? '테스트 모드입니다. 표시되는 판정은 미리 준비한 예시이며, 백엔드나 모델 결과가 아닙니다.'
+    : `실시간 모드입니다. 탐지 스크립트가 백엔드(${API_BASE})에 기록한 판정을 ${POLL_MS / 1000}초마다 가져옵니다.`;
+  $('resultStatus').textContent = demo ? '예시 결과를 기다리고 있습니다' : '탐지 결과를 기다리고 있습니다';
+  $('activity').textContent = demo ? '테스트 시작 대기' : '모니터링 대기';
+  setBackend(demo ? null : 'wait', demo ? '테스트 모드 · 백엔드 미사용' : '백엔드 연결 전');
+  if(!demo){ startMonitoring(); startStream(); }
+}
+
+$('detectButton').addEventListener('click', () => {
+  if(running){
+    stopMonitoring();
+    const demo = $('mode').value === 'demo';
+    $('activity').textContent = demo ? '테스트 중지됨' : '모니터링 중지됨';
+    if(!demo) setBackend('wait', '모니터링 일시 중지');
+    log(demo ? '테스트를 중지했습니다.' : '모니터링을 중지했습니다.');
+  }else startMonitoring();
 });
-$('detectButton').addEventListener('click',()=>{
-  if($('mode').value!=='demo')return;
-  if(timer!==null){stopDemo();renderCounts();$('activity').textContent='테스트 중지됨';$('resultStatus').textContent='테스트 중지 · 현재 결과 없음';$('cameraBadge').textContent='PAUSED';log('테스트를 중지했습니다.');return;}
-  log('테스트를 시작했습니다. 모든 수치는 예시 데이터입니다.');demoStep=0;
-  const tick=()=>{const counts=samples[demoStep++%samples.length];renderCounts(counts);$('resultStatus').textContent=`예시 결과 갱신 · ${new Date().toLocaleTimeString('ko-KR',{hour12:false})}`;log('[테스트] '+classes.map((c,i)=>`${c.name} ${counts[i]}개`).join(' / '));};
-  tick();timer=setInterval(tick,2500);$('detectButton').textContent='테스트 중지';$('activity').textContent='예시 데이터 표시 중 · 모델 미실행';$('cameraBadge').textContent='DEMO';
-});
-$('mode').addEventListener('change',()=>{setMode();log($('mode').value==='demo'?'테스트 데이터 모드로 전환했습니다.':'실제 카메라 모드로 전환했습니다.');});
-$('clearLogs').addEventListener('click',()=>{logCount=0;$('logCount').textContent='0';$('logs').innerHTML='<div class="log-empty">로그를 지웠습니다.</div>';});
-window.addEventListener('pagehide',()=>{stopDemo();stopCamera();});
+$('mode').addEventListener('change', () => { setMode(); log($('mode').value === 'demo' ? '테스트 데이터 모드로 전환했습니다.' : '실시간 모드로 전환했습니다.'); });
+$('clearLogs').addEventListener('click', () => { logCount = 0; $('logCount').textContent = '0'; $('logs').innerHTML = '<div class="log-empty">화면의 기록을 지웠습니다. 서버 기록은 그대로입니다.</div>'; });
+window.addEventListener('pagehide', () => { stopMonitoring(); stopStream(); });
+
+$('apiLabel').textContent = API_BASE.replace(/^https?:\/\//, '');
+$('cameraIdBadge').textContent = CAMERA_ID.toUpperCase();
+$('viewportCorner').textContent = CAMERA_ID.toUpperCase().replace(/(\D+)(\d+)/, '$1 $2');
 setMode();

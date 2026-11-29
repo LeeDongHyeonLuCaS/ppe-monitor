@@ -81,4 +81,13 @@ $('detectButton').addEventListener('click',()=>{
 $('mode').addEventListener('change',()=>{setMode();log($('mode').value==='demo'?'테스트 데이터 모드로 전환했습니다.':'실제 카메라 모드로 전환했습니다.');});
 $('clearLogs').addEventListener('click',()=>{logCount=0;$('logCount').textContent='0';$('logs').innerHTML='<div class="log-empty">로그를 지웠습니다.</div>';});
 window.addEventListener('pagehide',()=>{stopDemo();stopCamera();});
+window.PPEMonitor = Object.freeze({
+  reset() {
+    $('mode').value = 'camera';
+    setMode();
+    logCount = 0;
+    $('logCount').textContent = '0';
+    $('logs').innerHTML = '<div class="log-empty">아직 기록이 없습니다. 카메라를 연결하거나 테스트를 시작하세요.</div>';
+  }
+});
 setMode();

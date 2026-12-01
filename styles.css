@@ -761,7 +761,7 @@ footer b {
 .stats { padding:14px 20px; border-top:1px solid #edf0f5; }
 .stats-head { display:flex; justify-content:space-between; align-items:baseline; font-size:11px; color:#738297; margin-bottom:10px; }
 .stats-head small { font-size:9px; color:#98a4b4; }
-.stats-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+.stats-grid { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; }
 .stat { background:#f6f8fb; border-radius:7px; padding:8px 4px; text-align:center; }
 .stat strong { display:block; font-size:16px; color:#42516a; font-variant-numeric:tabular-nums; }
 .stat span { font-size:9px; color:#8b98a8; }
@@ -778,3 +778,5 @@ footer b {
 @media(max-width:599px) {
   .class-list { display:block; }
 }
+
+@media(max-width:420px){ .stats-grid{ grid-template-columns:repeat(3,1fr); } }

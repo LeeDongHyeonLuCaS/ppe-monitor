@@ -22,7 +22,8 @@ const ITEMS = [
   {key:'helmet', name:'안전모(헬멧)', short:'헬멧', icon:'◒'},
   {key:'vest',   name:'안전조끼',     short:'조끼', icon:'◇'},
   {key:'gloves', name:'장갑',         short:'장갑', icon:'🧤'},
-  {key:'goggles',name:'고글',         short:'고글', icon:'🥽'}
+  {key:'goggles',name:'고글',         short:'고글', icon:'🥽'},
+  {key:'boots',  name:'안전화',       short:'안전화', icon:'🥾'}
 ];
 
 let logCount = 0;
@@ -195,7 +196,7 @@ async function pollStats(my){
 }
 
 // ---------------- 테스트 모드 (백엔드 없이 화면 확인용) ----------------
-const demoSignals = ['0000', '1000', '1010', '0010', '0000', '0101'];
+const demoSignals = ['00000', '10000', '10100', '00100', '00001', '00000', '01010'];
 function demoTick(){
   const sig = demoSignals[demoStep++ % demoSignals.length];
   const bits = [...sig].map(Number);

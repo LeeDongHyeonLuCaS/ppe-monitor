@@ -29,10 +29,11 @@ node server.cjs                          # Node.js 가 있을 때 (npm run dev �
 
 브라우저에서 http://localhost:5173 에 접속합니다. 종료는 실행한 터미널에서 Ctrl+C 입니다.
 
-탐지 영상까지 보려면 탐지 PC에서 스크립트를 `--stream-port` 옵션과 함께 실행합니다. (`--mirror`는 거울 모드)
+탐지 영상까지 보려면 탐지 PC에서 스크립트를 `--stream-port` 옵션과 함께 실행합니다.
+거울 모드는 카메라 번호로 자동 정해집니다 (0번 내장 카메라만 반전, 폰 카메라는 그대로). 폰을 쓸 때는 `--cam 1`처럼 번호만 바꿉니다.
 
 ```bash
-python demo_arduino_db.py --port /dev/cu.usbmodem1101 --api http://localhost:8000 --stream-port 8090 --mirror
+python demo_arduino_db.py --port /dev/cu.usbmodem1101 --api http://localhost:8000 --stream-port 8090
 ```
 
 브라우저가 웹캠을 직접 여는 것이 아니라, 스크립트가 박스와 판정을 그린 화면을 MJPEG(`http://탐지PC:8090/stream`)으로 받아 보여줍니다.
@@ -76,11 +77,12 @@ python demo_arduino_db.py --port /dev/cu.usbmodem1101 --api http://localhost:800
 | 안전조끼 | `vest` | 2번째 |
 | 장갑 | `gloves` | 3번째 |
 | 고글 | `goggles` | 4번째 |
+| 안전화 | `boots` | 5번째 |
 
-신호는 4자리 문자열이고 `'1'`이 미착용(위반), `'0'`이 정상입니다. 예: `1010` = 헬멧·장갑 미착용.
-모델(`e11_5_deploy.pth`)은 helmet, no-helmet, vest, no-vest, gloves, no-gloves, goggles, no-goggles, boots, no-boots, person 11종을 탐지합니다.
+신호는 5자리 문자열이고 `'1'`이 미착용(위반), `'0'`이 정상입니다. 예: `10100` = 헬멧·장갑 미착용.
+모델(`best_A.pt`, 이전 `e11_5_deploy.pth`)은 helmet, no-helmet, vest, no-vest, gloves, no-gloves, goggles, no-goggles, boots, no-boots, person 11종을 탐지합니다.
 탐지 스크립트가 항목별로 착용·미착용 클래스 중 점수가 높은 쪽을 판정으로 삼고, 그 점수를 `scores`로 함께 보냅니다.
-안전화(boots)와 사람 수는 현재 백엔드에 기록하지 않아 화면에 없습니다.
+사람(person) 수는 백엔드에 기록하지 않아 화면에 없습니다. 안전화 자리를 추가하기 전의 기록은 4자리인데, API가 뒤를 `0`으로 채워서 돌려줍니다.
 
 ## 파일 구성
 

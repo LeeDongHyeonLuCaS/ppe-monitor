@@ -8,6 +8,8 @@ const routes = {
   '/index.html': 'index.html',
   '/styles.css': 'styles.css',
   '/app.js': 'app.js',
+  '/auth-config.js': 'auth-config.js',
+  '/auth.js': 'auth.js',
 };
 const types = {
   '.html': 'text/html; charset=utf-8',

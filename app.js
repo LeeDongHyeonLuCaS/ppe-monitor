@@ -315,4 +315,23 @@ window.addEventListener('pagehide', () => { stopMonitoring(); stopStream(); });
 $('apiLabel').textContent = API_BASE.replace(/^https?:\/\//, '');
 $('cameraIdBadge').textContent = CAMERA_ID.toUpperCase();
 $('viewportCorner').textContent = CAMERA_ID.toUpperCase().replace(/(\D+)(\d+)/, '$1 $2');
-setMode();
+
+// ---------------- 로그인 화면 연동 (auth.js) ----------------
+// auth.js 가 로그인·로그아웃할 때 reset() 을 부른다. 모니터링은 대시보드가 보일 때만 돌린다.
+function stopAll(){ stopMonitoring(); stopStream(); }
+window.PPEMonitor = Object.freeze({
+  reset(){
+    stopAll(); $('mode').value = 'live'; renderStatus(null); renderStats(null);
+    logCount = 0; $('logCount').textContent = '0'; $('logs').innerHTML = '<div class="log-empty">아직 기록이 없습니다.</div>';
+    if(!dashboardView || !dashboardView.hidden) setMode();
+  }
+});
+const dashboardView = $('dashboardView');
+if(dashboardView){
+  // 로그인 화면이 대시보드를 보이거나 숨길 때마다 모니터링을 켜고 끈다
+  new MutationObserver(() => dashboardView.hidden ? stopAll() : setMode())
+    .observe(dashboardView, {attributes: true, attributeFilter: ['hidden']});
+  if(!dashboardView.hidden) setMode();
+}else{
+  setMode();
+}

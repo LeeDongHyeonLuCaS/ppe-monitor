@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node server.cjs",
     "start": "node server.cjs",
-    "check": "node --check app.js && node --check server.cjs"
+    "test": "node --test tests/auth.test.cjs",
+    "check": "node --check app.js && node --check auth.js && node --check auth-config.js && node --check server.cjs"
   },
   "engines": {
     "node": ">=18"

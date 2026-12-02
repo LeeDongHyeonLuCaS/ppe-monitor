@@ -24,8 +24,17 @@ YOLOX 탐지 결과(보호구 착용 상태)를 백엔드에서 받아 보여주
 
 ## 실행
 
-백엔드 저장소의 README대로 MySQL과 백엔드(`:8000`)를 먼저 띄웁니다. 그 다음 이 폴더에서 아래 중 하나를 실행합니다.
-별도 패키지 설치(`npm install`)는 필요 없습니다.
+MySQL과 백엔드(`:8000`)를 먼저 띄웁니다 (`backend` 폴더, 자세한 건 백엔드 README).
+
+```bash
+cd backend && docker compose up -d
+```
+
+```bash
+cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+그 다음 이 폴더에서 아래 중 하나를 실행합니다. 별도 패키지 설치(`npm install`)는 필요 없습니다.
 
 ```bash
 python serve.py                          # Python 만 있을 때 (캐시를 막아 줌)
@@ -79,15 +88,39 @@ python demo_arduino_db.py --port /dev/cu.usbmodem1101 --api http://localhost:800
 
 판정은 바뀔 때만 서버에 기록되므로, 값이 오래 그대로면 상태 변화가 없거나 탐지 스크립트가 멈춘 것입니다.
 
-## 사용하는 백엔드 API
+## 연결 구조 (프론트 ↔ 백엔드 ↔ 탐지 PC)
 
-| Method | Path | 화면 |
+세 프로그램이 서로 다른 포트에서 돌고, 브라우저가 백엔드와 탐지 PC를 동시에 봅니다.
+
+| 구성 | 포트 | 역할 |
 | --- | --- | --- |
-| GET | `/api/status/latest?camera_id=cam01` | 현재 착용 상태 (1초마다). 기록이 없으면 404 |
-| GET | `/api/signals?camera_id=cam01&limit=20` | 탐지 기록 (처음 열 때, 판정이 바뀔 때) |
-| GET | `/api/stats?minutes=60&camera_id=cam01` | 최근 60분 위반 횟수 (10초마다) |
+| 탐지 스크립트 `demo_arduino_db.py` | 8090 | 카메라 → 모델 → 아두이노 신호. 같은 신호를 백엔드에 POST. 박스를 그린 영상을 MJPEG로 송출하고 웹의 시작/중지 명령을 받음 |
+| 백엔드 FastAPI `backend/app/main.py` | 8000 | 신호를 MySQL `signal_log`에 저장하고 현재 상태·기록·통계 조회 API 제공 |
+| MySQL (Docker `ppe-mysql`) | 3306 | 판정 기록 저장 |
+| 이 폴더 `ppe-monitor` | 5173 | 로그인 → 탐지 시작 버튼 → 영상 + 판정 + 기록 표시 |
 
-응답 형식은 백엔드 README와 http://localhost:8000/docs 를 참고합니다.
+데이터 흐름
+
+1. 브라우저에서 **탐지 시작** 클릭 → 탐지 PC `POST :8090/start`
+2. 탐지 스크립트가 카메라를 열고 탐지를 시작합니다. 판정이 바뀔 때마다 아두이노 시리얼과 `POST :8000/api/signals`에 같은 5자리 신호를 보냅니다. 전송은 백그라운드 스레드라 백엔드가 꺼져 있어도 탐지와 LED는 계속 돕니다.
+3. 백엔드가 `signal_log`에 INSERT 합니다 (항목별 violation 컬럼 + `scores` JSON).
+4. 브라우저는 `GET :8000/api/status/latest`를 1초마다, `GET /api/stats`를 10초마다 읽어 오른쪽 카드와 기록을 갱신합니다.
+5. 영상은 백엔드를 거치지 않고 `GET :8090/stream`(MJPEG)으로 탐지 PC에서 브라우저로 바로 옵니다.
+6. **탐지 중지** 또는 로그아웃 → `POST :8090/stop` → 카메라를 닫고 아두이노에 `00000`을 보내 LED를 끕니다.
+
+프론트가 호출하는 주소
+
+| 대상 | Method | Path | 주기 |
+| --- | --- | --- | --- |
+| 탐지 PC | GET | `/health` | 3초 (버튼·배지 상태 동기화. 시작/중지 전환 중에는 0.5초) |
+| 탐지 PC | POST | `/start`, `/stop` | 버튼 클릭, 로그아웃 시 |
+| 탐지 PC | GET | `/stream` | `<img src>`로 상시 연결 (탐지 중일 때만) |
+| 백엔드 | GET | `/api/status/latest?camera_id=cam01` | 1초. 기록이 없으면 404 |
+| 백엔드 | GET | `/api/signals?camera_id=cam01&limit=20` | 시작 시 1회(이전 기록), 상태가 바뀔 때 누락분 보충 |
+| 백엔드 | GET | `/api/stats?minutes=60&camera_id=cam01` | 10초 |
+
+`/health` 응답의 `running` 값으로 화면 상태를 정합니다. 탐지 PC 응답 없음 = OFFLINE, 대기 중 = READY, 시작 요청 후 카메라를 여는 중 = STARTING, 탐지 중 = LIVE.
+백엔드 응답 형식은 백엔드 README와 http://localhost:8000/docs 를 참고합니다.
 
 ## 탐지 대상
 
@@ -103,6 +136,23 @@ python demo_arduino_db.py --port /dev/cu.usbmodem1101 --api http://localhost:800
 모델(`best_A.pt`, 이전 `e11_5_deploy.pth`)은 helmet, no-helmet, vest, no-vest, gloves, no-gloves, goggles, no-goggles, boots, no-boots, person 11종을 탐지합니다.
 탐지 스크립트가 항목별로 착용·미착용 클래스 중 점수가 높은 쪽을 판정으로 삼고, 그 점수를 `scores`로 함께 보냅니다.
 사람(person) 수는 백엔드에 기록하지 않아 화면에 없습니다. 안전화 자리를 추가하기 전의 기록은 4자리인데, API가 뒤를 `0`으로 채워서 돌려줍니다.
+
+## 아두이노 배선
+
+인식 클래스 5종마다 착용/미착용 쌍이 있고, 미착용 점수가 착용 점수보다 높으면 위반으로 판정해 해당 LED를 켭니다. person 은 LED에 연결하지 않습니다.
+
+| 핀 | 항목 | LED 색 |
+| --- | --- | --- |
+| D2 | helmet (헬멧 미착용) | 노란색 |
+| D3 | vest (조끼 미착용) | 초록색 |
+| D4 | gloves (장갑 미착용) | 빨간색 |
+| D5 | goggles (보안경 미착용) | 하얀색 |
+| D6 | boots (안전화 미착용) | 파란색 |
+| D8 | 부저 (+) | 위반 2개 이상으로 판정이 바뀌면 삑 2번 |
+
+LED는 긴 다리(+) → 220Ω → 핀, 짧은 다리(-) → GND 입니다.
+보드는 `"10100\n"`처럼 0/1 다섯 자리 + 줄바꿈을 받습니다. 같은 판정이 3프레임 이상 이어질 때만 상태를 바꾸고, 그 뒤 1초마다 같은 값을 재전송합니다 (보드 리셋 대비).
+스케치는 `ppe-demo/ppe_arduino/ppe_arduino.ino` 이고, IDE 없이 올리려면 `arduino-cli upload -p /dev/cu.usbmodem1101 --fqbn arduino:avr:uno ppe_arduino`, 배선 확인은 `python led_test.py` 입니다.
 
 ## 파일 구성
 

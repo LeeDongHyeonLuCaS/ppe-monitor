@@ -220,13 +220,12 @@ function demoTick(){
   renderStats(demoStats);
 }
 
-// ---------------- 시작 / 중지 ----------------
+// ---------------- 모니터링 (백엔드 폴링) 시작 / 중지 ----------------
+// 실시간 모드에서는 탐지 PC가 탐지 중일 때만 돈다. 테스트 모드에서는 버튼으로 켜고 끈다.
 function stopMonitoring(){
   running = false; session++;
   clearTimeout(pollTimer); clearTimeout(statsTimer); clearInterval(pollTimer);
   pollTimer = statsTimer = null;
-  const demo = $('mode').value === 'demo';
-  $('detectButton').textContent = demo ? '테스트 시작' : '모니터링 시작';
 }
 
 function startMonitoring(){
@@ -236,19 +235,36 @@ function startMonitoring(){
     demoStep = 0; demoStats = {total_events:0, compliant_events:0, violations_by_item:Object.fromEntries(ITEMS.map(it => [it.key, 0]))};
     log('테스트를 시작했습니다. 모든 수치는 예시 데이터입니다.');
     demoTick(); pollTimer = setInterval(demoTick, 2500);
-    $('detectButton').textContent = '테스트 중지';
     $('activity').textContent = '예시 데이터 표시 중 · 모델 미실행';
     return;
   }
   shownId = null; lastLogged = null; historyLoaded = false; setBackend('wait', '백엔드 연결 중');
-  $('detectButton').textContent = '모니터링 중지';
   $('activity').textContent = '백엔드에 연결하는 중';
   loadHistory(my).then(() => { if(my === session){ pollLatest(my); pollStats(my); } });
 }
 
-// ---------------- 탐지 영상 (탐지 스크립트가 내보내는 MJPEG) ----------------
-// 브라우저가 카메라를 직접 여는 게 아니라, 탐지 PC가 박스를 그린 화면을 그대로 받아서 보여 준다.
+// ---------------- 탐지 PC 제어 + 탐지 영상 (스크립트의 스트림 서버 :8090) ----------------
+// 브라우저가 카메라를 직접 여는 게 아니다. 탐지 스크립트는 "대기" 상태로 떠 있고,
+// [탐지 시작] 버튼이 POST /start 를 보내면 카메라를 열어 탐지·LED·DB 기록을 시작하고
+// 박스가 그려진 화면을 MJPEG(/stream)으로 내보낸다. [탐지 중지] = POST /stop.
+// /health 를 주기적으로 읽어 실제 상태(running)에 화면을 맞춘다. 스크립트 쪽 s 키로 켜고 꺼도 따라간다.
+const CONTROL_TIMEOUT_MS = 25000;   // 시작/중지 요청 후 이 시간 안에 상태가 안 바뀌면 포기
+const FAST_CHECK_MS = 500;          // 전환을 기다리는 동안의 확인 주기
 let streamTimer = null, streamOn = false, streamSession = 0;
+let pcReachable = null;             // 탐지 PC(스트림 서버) 응답 여부. null = 아직 모름
+let remoteRunning = false;          // 탐지 PC가 실제로 카메라를 열고 탐지 중인지
+let remoteError = null;             // 탐지 PC가 알려 준 마지막 오류 (카메라 열기 실패 등)
+let pending = null, pendingSince = 0;   // 'start' | 'stop' : 버튼을 눌러 전환을 기다리는 중
+
+async function postControl(cmd){
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  try{
+    const res = await fetch(`${STREAM_BASE}/${cmd}`, {method: 'POST', signal: ctrl.signal, cache: 'no-store'});
+    if(!res.ok) throw new HttpError(res.status);
+    return await res.json();
+  }finally{ clearTimeout(t); }
+}
 
 function renderStream(on, size){
   streamOn = on;
@@ -256,58 +272,158 @@ function renderStream(on, size){
   if(on){
     img.src = `${STREAM_BASE}/stream?t=${Date.now()}`;
     img.hidden = false; $('emptyState').hidden = true;
-    $('cameraBadge').textContent = 'LIVE'; $('cameraBadge').className = 'badge live';
-    $('cameraSubtitle').textContent = '탐지 PC 영상 · 박스가 그려진 탐지 화면';
   }else{
     img.removeAttribute('src'); img.hidden = true; $('emptyState').hidden = false;
-    $('cameraBadge').textContent = 'OFFLINE'; $('cameraBadge').className = 'badge';
-    $('cameraSubtitle').textContent = '탐지 PC 영상 · 연결 대기';
   }
   $('resolution').textContent = on && size ? `${size[0]} × ${size[1]}` : '— × —';
 }
 
+// 버튼·배지·안내문을 현재 상태(대기 / 시작 중 / 탐지 중 / 중지 중 / 연결 안 됨)에 맞춘다
+function renderDetectUI(){
+  const btn = $('detectButton'), big = $('viewportStart'), badge = $('cameraBadge');
+  if($('mode').value === 'demo'){
+    btn.disabled = false; btn.textContent = running ? '테스트 중지' : '테스트 시작';
+    big.hidden = true; badge.textContent = running ? 'DEMO' : 'OFFLINE'; badge.className = 'badge';
+    $('cameraSubtitle').textContent = '테스트 모드 · 예시 데이터';
+    return;
+  }
+  const starting = pending === 'start', stopping = pending === 'stop';
+  btn.disabled = !!pending;
+  btn.textContent = starting ? '시작 중…' : stopping ? '중지 중…' : remoteRunning ? '탐지 중지' : '탐지 시작';
+  big.hidden = remoteRunning || !!pending;
+  big.disabled = !!pending;
+  if(remoteRunning){
+    badge.textContent = 'LIVE'; badge.className = 'badge live';
+    $('cameraSubtitle').textContent = '탐지 PC 영상 · 박스가 그려진 탐지 화면';
+  }else{
+    badge.textContent = pcReachable ? (starting ? 'STARTING' : 'READY') : 'OFFLINE';
+    badge.className = 'badge' + (pcReachable && !starting ? ' ready' : '');
+    $('cameraSubtitle').textContent = pcReachable ? '탐지 PC 연결됨 · 대기 중' : '탐지 PC 연결 대기';
+  }
+  if(starting){
+    $('emptyTitle').textContent = '탐지를 시작하는 중';
+    $('emptyText').textContent = '탐지 PC가 카메라를 열고 있습니다. 잠시만 기다려 주세요.';
+    $('activity').textContent = '카메라를 여는 중…';
+  }else if(stopping){
+    $('activity').textContent = '탐지를 중지하는 중…';
+  }else if(!remoteRunning){
+    if(pcReachable){
+      $('emptyTitle').textContent = '탐지 대기 중';
+      $('emptyText').textContent = remoteError
+        ? `탐지 PC 오류: ${remoteError}. 카메라 연결을 확인하고 다시 시작하세요.`
+        : '탐지 시작을 누르면 카메라가 켜지고 보호구 판정이 시작됩니다.';
+      $('activity').textContent = '탐지 대기 · 탐지 PC 연결됨';
+      $('resultStatus').textContent = '탐지 시작을 누르면 판정이 표시됩니다';
+    }else{
+      $('emptyTitle').textContent = '탐지 PC 연결 안 됨';
+      $('emptyText').innerHTML = `탐지 PC에서 스크립트를 먼저 실행하세요.<br><code>python demo_arduino_db.py … --stream-port 8090</code> (${STREAM_BASE})`;
+      $('activity').textContent = pcReachable === null ? '탐지 PC 확인 중' : '탐지 PC 연결 안 됨';
+      $('resultStatus').textContent = '탐지 PC가 연결되면 탐지를 시작할 수 있습니다';
+    }
+  }
+}
+
 async function checkStream(my){
   if(my !== streamSession) return;
-  let ok = false, size = null;
+  let ok = false, health = null;
   try{
-    const health = await getJson(`${STREAM_BASE}/health`);
-    ok = health && health.status === 'ok'; size = health.size || null;
-  }catch(error){ ok = false; }
+    health = await getJson(`${STREAM_BASE}/health`);
+    ok = !!health && health.status === 'ok';
+  }catch{ ok = false; }
   if(my !== streamSession) return;
-  if(ok && !streamOn){ renderStream(true, size); log(`탐지 영상에 연결했습니다 (${STREAM_BASE}).`); }
-  else if(!ok && streamOn){ renderStream(false); log('탐지 영상 연결이 끊겼습니다. 스크립트가 다시 켜지면 자동으로 이어집니다.'); }
-  else if(ok && size){ $('resolution').textContent = `${size[0]} × ${size[1]}`; }
-  streamTimer = setTimeout(() => checkStream(my), STREAM_CHECK_MS);
+
+  if(ok !== pcReachable){
+    if(ok) log(`탐지 PC에 연결했습니다 (${STREAM_BASE}).`);
+    else if(pcReachable !== null) log('탐지 PC 연결이 끊겼습니다. 스크립트가 다시 켜지면 자동으로 이어집니다.');
+    pcReachable = ok;
+  }
+  // 예전 스크립트(/health 에 running 이 없음)는 켜져 있으면 늘 탐지 중인 것으로 본다
+  const nowRunning = ok && (health.running ?? true);
+  remoteError = ok ? (health.error || null) : null;
+
+  if(nowRunning && !remoteRunning){
+    remoteRunning = true; if(pending === 'start') pending = null;
+    renderStream(true, health.size || null);
+    log('탐지가 시작되었습니다. 영상과 판정을 표시합니다.');
+    startMonitoring();
+  }else if(!nowRunning && remoteRunning){
+    remoteRunning = false; if(pending === 'stop') pending = null;
+    renderStream(false);
+    stopMonitoring();
+    if(remoteError) log(`탐지가 중단되었습니다: ${remoteError}`);
+    else log(ok ? '탐지가 중지되었습니다. LED를 모두 끄고 대기 상태로 돌아갑니다.' : '탐지 영상 연결이 끊겼습니다.');
+    if(ok) setBackend('wait', '모니터링 일시 중지');
+  }else if(nowRunning && health.size){
+    $('resolution').textContent = `${health.size[0]} × ${health.size[1]}`;
+  }
+  if(pending === 'start' && ok && remoteError && !(health.wanted)){
+    pending = null; log(`탐지를 시작할 수 없습니다: ${remoteError}`);
+  }
+  if(pending && Date.now() - pendingSince > CONTROL_TIMEOUT_MS){
+    pending = null; log('탐지 PC가 응답하지 않습니다. 탐지 PC 화면과 터미널을 확인하세요.');
+  }
+  if(pending && !ok){ pending = null; }
+  renderDetectUI();
+  streamTimer = setTimeout(() => checkStream(my), pending ? FAST_CHECK_MS : STREAM_CHECK_MS);
 }
 
 function startStream(){ stopStream(); checkStream(++streamSession); }
-function stopStream(){ streamSession++; clearTimeout(streamTimer); streamTimer = null; if(streamOn) renderStream(false); }
+function kickStream(){ clearTimeout(streamTimer); checkStream(streamSession); }   // 지금 바로 한 번 확인
+function stopStream(){
+  streamSession++; clearTimeout(streamTimer); streamTimer = null;
+  if(streamOn) renderStream(false);
+  remoteRunning = false; pending = null;
+}
+
+// [탐지 시작] / [탐지 중지] 버튼
+async function toggleDetection(){
+  if($('mode').value === 'demo'){
+    if(running){ stopMonitoring(); $('activity').textContent = '테스트 중지됨'; log('테스트를 중지했습니다.'); }
+    else startMonitoring();
+    renderDetectUI();
+    return;
+  }
+  if(pending) return;
+  const cmd = remoteRunning ? 'stop' : 'start';
+  pending = cmd; pendingSince = Date.now(); renderDetectUI();
+  try{
+    const st = await postControl(cmd);
+    if(cmd === 'start') log('탐지 PC에 시작을 요청했습니다. 카메라를 여는 중…');
+    else log('탐지 PC에 중지를 요청했습니다.');
+    if(st && st.running === (cmd === 'start')) pending = null;   // 이미 그 상태였음
+    kickStream();                                                // 바로, 그리고 짧은 주기로 상태 확인
+  }catch(err){
+    pending = null;
+    if(err instanceof HttpError && err.status === 404) log('탐지 PC 스크립트가 예전 버전입니다. demo_arduino_db.py 와 stream_server.py 를 최신으로 바꿔 주세요.');
+    else{ pcReachable = false; log(`탐지 PC(${STREAM_BASE})에 연결할 수 없습니다. 스크립트가 --stream-port 8090 으로 켜져 있는지 확인하세요.`); }
+    renderDetectUI();
+  }
+}
 
 // ---------------- 모드 ----------------
 function setMode(){
   stopMonitoring(); stopStream(); renderStatus(null); renderStats(null);
+  pcReachable = null; remoteError = null;
   const demo = $('mode').value === 'demo';
   $('demoWatermark').hidden = !demo;
-  $('emptyTitle').textContent = demo ? '테스트 데이터 미리보기' : '탐지 영상';
-  $('emptyText').innerHTML = demo ? '테스트 시작을 누르면 예시 판정이 반복됩니다.<br>실제 영상 분석은 수행하지 않습니다.' : `탐지 스크립트가 켜지면 박스가 그려진 영상이 여기에 표시됩니다.<br>탐지 PC에서 <code>--stream-port 8090</code> 옵션으로 실행하세요. (${STREAM_BASE})`;
   $('modeNotice').textContent = demo
     ? '테스트 모드입니다. 표시되는 판정은 미리 준비한 예시이며, 백엔드나 모델 결과가 아닙니다.'
-    : `실시간 모드입니다. 탐지 스크립트가 백엔드(${API_BASE})에 기록한 판정을 ${POLL_MS / 1000}초마다 가져옵니다.`;
-  $('resultStatus').textContent = demo ? '예시 결과를 기다리고 있습니다' : '탐지 결과를 기다리고 있습니다';
-  $('activity').textContent = demo ? '테스트 시작 대기' : '모니터링 대기';
+    : `실시간 모드입니다. 탐지 시작을 누르면 탐지 PC가 카메라를 열고, 백엔드(${API_BASE})에 기록한 판정을 ${POLL_MS / 1000}초마다 가져옵니다.`;
   setBackend(demo ? null : 'wait', demo ? '테스트 모드 · 백엔드 미사용' : '백엔드 연결 전');
-  if(!demo){ startMonitoring(); startStream(); }
+  if(demo){
+    $('emptyTitle').textContent = '테스트 데이터 미리보기';
+    $('emptyText').innerHTML = '테스트 시작을 누르면 예시 판정이 반복됩니다.<br>실제 영상 분석은 수행하지 않습니다.';
+    $('resultStatus').textContent = '예시 결과를 기다리고 있습니다';
+    $('activity').textContent = '테스트 시작 대기';
+    renderDetectUI();
+  }else{
+    renderDetectUI();
+    startStream();            // 탐지 PC 상태 확인 시작 (이미 탐지 중이면 바로 영상이 붙는다)
+  }
 }
 
-$('detectButton').addEventListener('click', () => {
-  if(running){
-    stopMonitoring();
-    const demo = $('mode').value === 'demo';
-    $('activity').textContent = demo ? '테스트 중지됨' : '모니터링 중지됨';
-    if(!demo) setBackend('wait', '모니터링 일시 중지');
-    log(demo ? '테스트를 중지했습니다.' : '모니터링을 중지했습니다.');
-  }else startMonitoring();
-});
+$('detectButton').addEventListener('click', toggleDetection);
+$('viewportStart').addEventListener('click', toggleDetection);
 $('mode').addEventListener('change', () => { setMode(); log($('mode').value === 'demo' ? '테스트 데이터 모드로 전환했습니다.' : '실시간 모드로 전환했습니다.'); });
 $('clearLogs').addEventListener('click', () => { logCount = 0; $('logCount').textContent = '0'; $('logs').innerHTML = '<div class="log-empty">화면의 기록을 지웠습니다. 서버 기록은 그대로입니다.</div>'; });
 window.addEventListener('pagehide', () => { stopMonitoring(); stopStream(); });
@@ -317,8 +433,12 @@ $('cameraIdBadge').textContent = CAMERA_ID.toUpperCase();
 $('viewportCorner').textContent = CAMERA_ID.toUpperCase().replace(/(\D+)(\d+)/, '$1 $2');
 
 // ---------------- 로그인 화면 연동 (auth.js) ----------------
-// auth.js 가 로그인·로그아웃할 때 reset() 을 부른다. 모니터링은 대시보드가 보일 때만 돌린다.
-function stopAll(){ stopMonitoring(); stopStream(); }
+// auth.js 가 로그인·로그아웃할 때 reset() 을 부른다. 탐지 PC 상태 확인은 대시보드가 보일 때만 돌린다.
+// 로그아웃하면 탐지 PC 에도 중지를 보내 카메라와 LED 를 끈다.
+function stopAll(){
+  if(remoteRunning && $('mode').value !== 'demo') postControl('stop').catch(() => {});
+  stopMonitoring(); stopStream();
+}
 window.PPEMonitor = Object.freeze({
   reset(){
     stopAll(); $('mode').value = 'live'; renderStatus(null); renderStats(null);
@@ -328,7 +448,7 @@ window.PPEMonitor = Object.freeze({
 });
 const dashboardView = $('dashboardView');
 if(dashboardView){
-  // 로그인 화면이 대시보드를 보이거나 숨길 때마다 모니터링을 켜고 끈다
+  // 로그인 화면이 대시보드를 보이거나 숨길 때마다 상태 확인을 켜고 끈다
   new MutationObserver(() => dashboardView.hidden ? stopAll() : setMode())
     .observe(dashboardView, {attributes: true, attributeFilter: ['hidden']});
   if(!dashboardView.hidden) setMode();

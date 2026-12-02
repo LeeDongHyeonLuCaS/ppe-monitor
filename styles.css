@@ -482,6 +482,20 @@ h2 {
   background:#e3f7ef;
 }
 
+.badge.ready {
+  color:#2b5fa8;
+  background:#e6eefb;
+}
+
+.viewport-start {
+  margin-top:18px;
+  padding:13px 26px;
+  font-size:14px;
+  font-weight:600;
+  border-radius:9px;
+  box-shadow:0 6px 18px #15867555;
+}
+
 .viewport {
   position:relative;
   background:#101b2b;

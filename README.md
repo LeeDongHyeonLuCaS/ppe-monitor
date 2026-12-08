@@ -44,7 +44,7 @@ node server.cjs                          # Node.js 가 있을 때 (npm run dev �
 브라우저에서 http://localhost:5173 에 접속합니다. 종료는 실행한 터미널에서 Ctrl+C 입니다.
 
 탐지 PC에서는 발표 전에 스크립트를 `--stream-port` 옵션과 함께 한 번 실행해 둡니다. 모델만 미리 올리고 카메라는 열지 않은 **대기** 상태로 서 있다가, 웹의 탐지 시작 버튼(또는 스크립트 창의 `s` 키)을 받으면 탐지를 시작합니다.
-거울 모드는 카메라 번호로 자동 정해집니다 (0번 내장 카메라만 반전, 폰 카메라는 그대로). 폰을 쓸 때는 `--cam 1`처럼 번호만 바꿉니다.
+거울 모드는 카메라 번호로 자동 정해집니다 (0번만 반전). 폰(연속성 카메라)이 0번을 차지해 영상이 반전되면 `--no-mirror`를 붙이고, 반대로 켜려면 `--mirror`를 붙입니다.
 
 ```bash
 python demo_arduino_db.py --port /dev/cu.usbmodem1101 --api http://localhost:8000 --stream-port 8090
